@@ -16,7 +16,7 @@ use crate::{
     Bounds, DevicePixels, Hsla, Pixels, PlatformTextSystem, Point, Result, SharedString, Size,
     StrikethroughStyle, TextRenderingMode, UnderlineStyle, px,
 };
-use anyhow::Context as _;
+use anyhow::{Context as _, anyhow};
 use core::fmt;
 use derive_more::{Add, Deref, FromStr, Sub};
 use gpui_util::{
@@ -359,6 +359,12 @@ impl TextSystem {
         names
     }
 
+    /// Refresh deferred system fonts once on a background thread.
+    /// Existing font resolution and layouts are preserved for stable rendering.
+    pub fn refresh_system_fonts_once(&self) -> Result<bool> {
+        self.platform_text_system.refresh_system_fonts_once()
+    }
+
     /// Add a font's data to the text system.
     ///
     /// Cached font resolution and line layouts are invalidated after installation.
@@ -394,6 +400,32 @@ impl TextSystem {
     #[cfg(test)]
     pub(crate) fn report_missing_glyphs_in_test(&self, missing_glyphs: Vec<MissingGlyph>) {
         self.missing_glyph_reporter.report(missing_glyphs);
+    }
+
+    /// Get the FontId for the requested family and style without applying fallbacks.
+    /// Successful and failed lookups are cached.
+    pub fn font_id(&self, font: &Font) -> Result<FontId> {
+        let mut font_ids = self.font_ids_by_font.upgradable_read();
+        if let Some(cached) = font_ids.get(font) {
+            return match cached {
+                CachedFont::Direct(font_id) => Ok(*font_id),
+                CachedFont::Missing(error) => Err(anyhow!("{error:#}")),
+                CachedFont::Fallback(_) => Err(anyhow!(
+                    "font '{}' is unavailable; only a fallback was resolved",
+                    font.family
+                )),
+            };
+        }
+
+        let font_id = self.platform_text_system.font_id(font);
+        let cached = match &font_id {
+            Ok(font_id) => CachedFont::Direct(*font_id),
+            Err(error) => CachedFont::Missing(Arc::new(anyhow!("{error:#}"))),
+        };
+        font_ids.with_upgraded(|font_ids| {
+            font_ids.insert(font.clone(), cached);
+        });
+        font_id
     }
 
     /// Get the Font for the Font Id.
@@ -1503,11 +1535,24 @@ pub(crate) mod font_resolution_tests {
             font_ids.insert(font("Arial"), CachedFont::Direct(FontId(42)));
         }
 
+        assert!(text_system.font_id(&requested).is_err());
+        assert_eq!(text_system.font_id(&font("Arial")).ok(), Some(FontId(42)));
         assert_eq!(text_system.resolve_font(&requested), FontId(42));
         assert_eq!(text_system.get_font_for_id(FontId(42)), Some(font("Arial")));
+        assert!(text_system.font_id(&requested).is_err());
 
         text_system.fallback_font_stack.clear();
         assert_eq!(text_system.resolve_font(&requested), FontId(42));
+    }
+
+    #[test]
+    fn direct_font_lookup_populates_resolution_cache() {
+        let text_system = TextSystem::new(Arc::new(NoopTextSystem::new()));
+        let requested = font("Requested Font").bold();
+
+        assert_eq!(text_system.font_id(&requested).ok(), Some(FontId(1)));
+        assert_eq!(text_system.resolve_font(&requested), FontId(1));
+        assert_eq!(text_system.get_font_for_id(FontId(1)), Some(requested));
     }
 
     pub(crate) struct CountingTextSystem {

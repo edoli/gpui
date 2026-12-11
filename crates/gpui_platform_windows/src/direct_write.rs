@@ -5,6 +5,9 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+#[cfg(feature = "deferred-fonts")]
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use anyhow::{Context, Result};
 use gpui_util::{ResultExt, collections::FxHashMap, maybe};
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
@@ -80,6 +83,8 @@ struct FontInfo {
 pub(crate) struct DirectWriteTextSystem {
     components: DirectWriteComponents,
     state: RwLock<DirectWriteState>,
+    #[cfg(feature = "deferred-fonts")]
+    system_fonts_refreshed: AtomicBool,
 }
 
 struct DirectWriteComponents {
@@ -158,6 +163,8 @@ impl DirectWriteTextSystem {
 
         Ok(Self {
             components,
+            #[cfg(feature = "deferred-fonts")]
+            system_fonts_refreshed: AtomicBool::new(false),
             state: RwLock::new(DirectWriteState {
                 system_font_collection,
                 custom_font_collection,
@@ -182,6 +189,24 @@ impl PlatformTextSystem for DirectWriteTextSystem {
 
     fn all_font_names(&self) -> Vec<String> {
         self.state.read().all_font_names(&self.components)
+    }
+
+    #[cfg(feature = "deferred-fonts")]
+    fn refresh_system_fonts_once(&self) -> Result<bool> {
+        if self.system_fonts_refreshed.swap(true, Ordering::Relaxed) {
+            return Ok(false);
+        }
+        let mut collection = None;
+        // SAFETY: The out pointer is valid for the duration of the call.
+        // The forced update can block, so acquire the state lock only after it returns.
+        unsafe {
+            self.components
+                .factory
+                .GetSystemFontCollection(false, &mut collection, true)?;
+        }
+        let collection = collection.context("Failed to refresh system font collection")?;
+        self.state.write().system_font_collection = collection;
+        Ok(true)
     }
 
     fn font_id(&self, font: &Font) -> Result<FontId> {
@@ -2098,6 +2123,25 @@ fn is_line_separator(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(feature = "deferred-fonts")]
+    fn deferred_system_fonts_refresh_once_preserves_resolved_fonts() -> Result<()> {
+        let system = DirectWriteTextSystem::new()?;
+        let font = gpui::font("Segoe UI");
+        let id = system.font_id(&font)?;
+
+        assert!(system.refresh_system_fonts_once()?);
+        assert!(!system.refresh_system_fonts_once()?);
+        assert_eq!(system.font_id(&font)?, id);
+        assert!(
+            system
+                .all_font_names()
+                .iter()
+                .any(|name| name == "Segoe UI")
+        );
+        Ok(())
+    }
+
     use super::{
         DirectWriteTextSystem, get_font_names_from_collection,
         get_typographic_names_from_collection,

@@ -18,7 +18,13 @@ exclude = ["examples/image/black-cat-typing.gif"]
 workspace = true
 
 [features]
-default = ["font-kit", "wayland", "x11", "windows-manifest"]
+default = ["font-kit", "wayland", "x11", "windows-manifest", "extended-image-formats", "svg-text", "svg-raster-images"]
+extended-image-formats = [
+    "image/dds", "image/exr", "image/ff", "image/hdr", "image/ico",
+    "image/pnm", "image/qoi", "image/rayon", "image/tga", "image/tiff",
+]
+svg-text = ["resvg/text", "resvg/system-fonts", "resvg/memmap-fonts", "dep:ttf-parser"]
+svg-raster-images = ["resvg/raster-images"]
 test-support = [
     "headless-renderer",
     "bench_metrics?/test-support",
@@ -99,7 +105,7 @@ refineable.workspace = true
 gpui_scheduler.workspace = true
 resvg.workspace = true
 usvg.workspace = true
-ttf-parser = "0.25"
+ttf-parser = { version = "0.25", optional = true }
 schemars = { workspace = true, features = ["derive"] }
 seahash = "4.1"
 serde = { workspace = true, features = ["derive"] }

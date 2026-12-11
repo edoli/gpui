@@ -2,18 +2,23 @@ use crate::{
     AssetSource, DevicePixels, IsZero, RenderImage, Result, SharedString, Size,
     swap_rgba_pa_to_bgra,
 };
+#[cfg(feature = "svg-text")]
 use gpui_util::collections::FxHashMap;
+#[cfg(feature = "svg-text")]
 use icu_properties::{CodePointSetData, props::EmojiPresentation};
 use image::Frame;
+#[cfg(feature = "svg-text")]
 use parking_lot::Mutex;
 use resvg::tiny_skia::Pixmap;
 use smallvec::SmallVec;
+use std::{hash::Hash, sync::Arc};
+#[cfg(feature = "svg-text")]
 use std::{
-    hash::Hash,
     path::Path,
-    sync::{Arc, LazyLock, OnceLock},
+    sync::{LazyLock, OnceLock},
 };
 
+#[cfg(feature = "svg-text")]
 const EMOJI_FONT_FAMILIES: &[&str] = cfg_select! {
     target_os = "macos" => &["Apple Color Emoji", ".AppleColorEmojiUI"],
     target_os = "windows" => &["Segoe UI Emoji", "Segoe UI Symbol"],
@@ -26,10 +31,12 @@ const EMOJI_FONT_FAMILIES: &[&str] = cfg_select! {
     _ => &[],
 };
 
+#[cfg(feature = "svg-text")]
 fn is_emoji_presentation(c: char) -> bool {
     CodePointSetData::new::<EmojiPresentation>().contains(c)
 }
 
+#[cfg(feature = "svg-text")]
 fn font_has_char(db: &usvg::fontdb::Database, id: usvg::fontdb::ID, ch: char) -> bool {
     db.with_face_data(id, |font_data, face_index| {
         ttf_parser::Face::parse(font_data, face_index)
@@ -40,6 +47,7 @@ fn font_has_char(db: &usvg::fontdb::Database, id: usvg::fontdb::ID, ch: char) ->
     .unwrap_or(false)
 }
 
+#[cfg(feature = "svg-text")]
 fn select_emoji_font(
     ch: char,
     fonts: &[usvg::fontdb::ID],
@@ -93,6 +101,7 @@ pub struct SvgRenderer {
 /// scales should retain this value to avoid re-paying the parse cost.
 pub struct ParsedSvg(usvg::Tree);
 
+#[cfg(feature = "svg-text")]
 /// The font of an SVG `<text>` element, as the values of its presentation attributes.
 #[derive(Clone, Copy, Debug)]
 pub struct SvgTextFont<'a> {
@@ -126,6 +135,18 @@ impl From<f32> for SvgSize {
 impl SvgRenderer {
     /// Creates a new SVG renderer with the provided asset source.
     pub fn new(asset_source: Arc<dyn AssetSource>) -> Self {
+        #[cfg(feature = "svg-text")]
+        let options = Self::text_options(&asset_source);
+        #[cfg(not(feature = "svg-text"))]
+        let options = usvg::Options::default();
+        Self {
+            asset_source,
+            usvg_options: Arc::new(options),
+        }
+    }
+
+    #[cfg(feature = "svg-text")]
+    fn text_options(asset_source: &Arc<dyn AssetSource>) -> usvg::Options<'static> {
         static SYSTEM_FONT_DB: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
             let mut db = usvg::fontdb::Database::new();
             db.load_system_fonts();
@@ -196,16 +217,12 @@ impl SvgRenderer {
                 })
             },
         );
-        let options = usvg::Options {
+        usvg::Options {
             font_resolver: usvg::FontResolver {
                 select_font: font_resolver,
                 select_fallback: fallback_selection,
             },
             ..Default::default()
-        };
-        Self {
-            asset_source,
-            usvg_options: Arc::new(options),
         }
     }
 
@@ -214,6 +231,7 @@ impl SvgRenderer {
         usvg::Tree::from_data(bytes, &self.usvg_options).map(ParsedSvg)
     }
 
+    #[cfg(feature = "svg-text")]
     /// Returns the advance of `text` drawn by this renderer as a single line of SVG `<text>`.
     pub fn measure_text_width(
         &self,
@@ -352,8 +370,10 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
     Ok(pixmap)
 }
 
+#[cfg(feature = "svg-text")]
 const MAX_OWNED_FONT_BYTES: u64 = 64 * 1024 * 1024;
 
+#[cfg(feature = "svg-text")]
 struct FontDatabase {
     database: Arc<usvg::fontdb::Database>,
     owned_faces: FxHashMap<usvg::fontdb::ID, usvg::fontdb::ID>,
@@ -361,6 +381,7 @@ struct FontDatabase {
     fallback_faces: FxHashMap<(usvg::fontdb::ID, char), Option<usvg::fontdb::ID>>,
 }
 
+#[cfg(feature = "svg-text")]
 impl FontDatabase {
     fn owned_face(
         &mut self,
@@ -424,8 +445,10 @@ impl FontDatabase {
     }
 }
 
+#[cfg(feature = "svg-text")]
 const MAX_CACHED_FALLBACK_FACES: usize = 16 * 1024;
 
+#[cfg(feature = "svg-text")]
 fn cached_fallback_face(
     fontdb: &Mutex<FontDatabase>,
     ch: char,
@@ -454,6 +477,7 @@ fn cached_fallback_face(
     }
 }
 
+#[cfg(feature = "svg-text")]
 fn underline_width(group: &usvg::Group) -> f32 {
     group.children().iter().fold(0., |width, node| {
         width
@@ -471,6 +495,7 @@ fn underline_width(group: &usvg::Group) -> f32 {
     })
 }
 
+#[cfg(feature = "svg-text")]
 fn push_xml_escaped(xml: &mut String, text: &str) {
     for character in text.chars() {
         match character {
@@ -485,6 +510,7 @@ fn push_xml_escaped(xml: &mut String, text: &str) {
     }
 }
 
+#[cfg(feature = "svg-text")]
 fn load_bundled_fonts(asset_source: &dyn AssetSource, db: &mut usvg::fontdb::Database) {
     let font_paths = [
         "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf",
@@ -502,6 +528,7 @@ fn load_bundled_fonts(asset_source: &dyn AssetSource, db: &mut usvg::fontdb::Dat
 // fontdb defaults generic families to Microsoft fonts ("Arial", "Times New Roman")
 // which aren't installed on most Linux systems. fontconfig normally overrides these,
 // but when it fails the defaults remain and all generic family queries return None.
+#[cfg(feature = "svg-text")]
 fn fix_generic_font_families(db: &mut usvg::fontdb::Database) {
     use usvg::fontdb::{Family, Query};
 
@@ -535,12 +562,6 @@ fn fix_generic_font_families(db: &mut usvg::fontdb::Database) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{borrow::Cow, cell::Cell};
-    use usvg::fontdb::{Database, Family, Query};
-
-    const IBM_PLEX_REGULAR: &[u8] =
-        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
-    const LILEX_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf");
 
     #[test]
     fn renders_parsed_svg_at_requested_size() -> Result<()> {
@@ -603,6 +624,17 @@ mod tests {
         assert_eq!(image.size(0), Size::new(DevicePixels(6), DevicePixels(4)));
         Ok(())
     }
+}
+
+#[cfg(all(test, feature = "svg-text"))]
+mod text_tests {
+    use super::*;
+    use std::{borrow::Cow, cell::Cell};
+    use usvg::fontdb::{Database, Family, Query};
+
+    const IBM_PLEX_REGULAR: &[u8] =
+        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
+    const LILEX_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf");
 
     #[test]
     fn measured_text_width_matches_rasterized_advance() -> Result<()> {
